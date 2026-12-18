@@ -15,10 +15,8 @@ app.add_middleware(
     allow_headers=["*"]
 )
 
-# Cache storage
 city_cache = {}
 result_cache = {}
-
 cache_lock = threading.Lock()
 
 CACHE_DURATION = 600
@@ -41,7 +39,6 @@ def get_city_coordinates(city):
 
     with cache_lock:
         cached = city_cache.get(key)
-
         if cached and now - cached["time"] < CITY_CACHE_DURATION:
             return cached["data"]
 
@@ -62,7 +59,7 @@ def get_city_coordinates(city):
     if not data.get("results"):
         raise HTTPException(
             status_code=404,
-            detail="City not found. Please enter a valid city name."
+            detail="City not found."
         )
 
     place = data["results"][0]
@@ -74,6 +71,47 @@ def get_city_coordinates(city):
         }
 
     return place
+
+
+def get_category(aqi):
+    if aqi <= 50:
+        return "Good", "Outdoor activities are generally suitable."
+    elif aqi <= 100:
+        return "Moderate", "Most people can enjoy outdoor activities."
+    elif aqi <= 150:
+        return "Unhealthy for Sensitive Groups", "Sensitive individuals should reduce prolonged outdoor activity."
+    elif aqi <= 200:
+        return "Unhealthy", "Reduce outdoor activities and consider staying indoors."
+    elif aqi <= 300:
+        return "Very Unhealthy", "Avoid outdoor activities."
+    return "Hazardous", "Stay indoors and follow official health guidance."
+
+
+def demo_result(city):
+    aqi = 85
+    category, advice = get_category(aqi)
+
+    return {
+        "city": city.title(),
+        "country": "Demo Data",
+        "aqi": aqi,
+        "category": category,
+        "pm2_5": 28.5,
+        "pm10": 45.2,
+        "ozone": 32.0,
+        "advice": advice,
+        "weather": {
+            "temperature": 27,
+            "feels_like": 28,
+            "humidity": 55,
+            "wind_speed": 12,
+            "weather_code": 1,
+            "time": None
+        },
+        "source": "Sample demonstration data - not live",
+        "data_status": "demo",
+        "last_updated": None
+    }
 
 
 @app.get("/air-quality")
@@ -90,12 +128,13 @@ def air_quality(city: str = "Hyderabad"):
     key = city.lower()
     now = time.time()
 
-    # Return fresh cached result if available
     with cache_lock:
         cached = result_cache.get(key)
 
-        if cached and now - cached["time"] < CACHE_DURATION:
-            return cached["data"]
+    if cached and now - cached["time"] < CACHE_DURATION:
+        result = cached["data"].copy()
+        result["data_status"] = "cached"
+        return result
 
     try:
         place = get_city_coordinates(city)
@@ -103,7 +142,6 @@ def air_quality(city: str = "Hyderabad"):
         lat = place["latitude"]
         lon = place["longitude"]
 
-        # Fetch air quality
         air_response = requests.get(
             "https://air-quality-api.open-meteo.com/v1/air-quality",
             params={
@@ -116,37 +154,16 @@ def air_quality(city: str = "Hyderabad"):
         )
 
         air_response.raise_for_status()
-        air_data = air_response.json()
-        air = air_data.get("current", {})
+        air = air_response.json().get("current", {})
 
         if air.get("us_aqi") is None:
-            raise HTTPException(
-                status_code=503,
-                detail="Air quality information is temporarily unavailable."
+            raise requests.exceptions.RequestException(
+                "Air quality unavailable"
             )
 
         aqi = air["us_aqi"]
+        category, advice = get_category(aqi)
 
-        if aqi <= 50:
-            category = "Good"
-            advice = "Outdoor activities are generally suitable."
-        elif aqi <= 100:
-            category = "Moderate"
-            advice = "Most people can enjoy outdoor activities."
-        elif aqi <= 150:
-            category = "Unhealthy for Sensitive Groups"
-            advice = "Sensitive individuals should reduce prolonged outdoor activity."
-        elif aqi <= 200:
-            category = "Unhealthy"
-            advice = "Reduce outdoor activities and consider staying indoors."
-        elif aqi <= 300:
-            category = "Very Unhealthy"
-            advice = "Avoid outdoor activities."
-        else:
-            category = "Hazardous"
-            advice = "Stay indoors and follow official health guidance."
-
-        # Fetch weather
         weather_response = requests.get(
             "https://api.open-meteo.com/v1/forecast",
             params={
@@ -162,8 +179,7 @@ def air_quality(city: str = "Hyderabad"):
         )
 
         weather_response.raise_for_status()
-        weather_data = weather_response.json()
-        weather = weather_data.get("current", {})
+        weather = weather_response.json().get("current", {})
 
         result = {
             "city": place["name"],
@@ -182,10 +198,14 @@ def air_quality(city: str = "Hyderabad"):
                 "weather_code": weather.get("weather_code"),
                 "time": weather.get("time")
             },
-            "source": "Open-Meteo Air Quality and Weather APIs"
+            "source": "Open-Meteo Air Quality and Weather APIs",
+            "data_status": "live",
+            "last_updated": time.strftime(
+                "%Y-%m-%d %H:%M:%S",
+                time.gmtime()
+            ) + " UTC"
         }
 
-        # Save successful response
         with cache_lock:
             result_cache[key] = {
                 "time": time.time(),
@@ -197,39 +217,20 @@ def air_quality(city: str = "Hyderabad"):
     except HTTPException:
         raise
 
-    except requests.exceptions.RequestException as error:
+    except requests.exceptions.RequestException:
 
-        # If API fails, use previously cached data if available
         with cache_lock:
             cached = result_cache.get(key)
 
         if cached:
-            return cached["data"]
+            result = cached["data"].copy()
+            result["data_status"] = "cached"
+            return result
 
-        status_code = getattr(
-            getattr(error, "response", None),
-            "status_code",
-            None
-        )
-
-        if status_code == 429:
-            message = (
-                "Open-Meteo is temporarily limiting requests. "
-                "Please try again later."
-            )
-        else:
-            message = (
-                "Unable to retrieve air quality or weather data "
-                "right now. Please try again later."
-            )
-
-        raise HTTPException(
-            status_code=503,
-            detail=message
-        )
+        return demo_result(city)
 
     except Exception:
         raise HTTPException(
             status_code=500,
-            detail="An unexpected backend error occurred."
+            detail="Unexpected backend error."
         )
