@@ -1,0 +1,32 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: ClearAir AI - Smart Campus Air Quality Planner
+
+Globals:
+  Function:
+    Timeout: 10
+
+Resources:
+  ClearAirFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: hello_world/
+      Handler: app.lambda_handler
+      Runtime: python3.13
+      Architectures:
+        - x86_64
+      Events:
+        ClearAirApi:
+          Type: Api
+          Properties:
+            Path: /air-quality
+            Method: get
+
+Outputs:
+  ClearAirApi:
+    Description: API Gateway endpoint for ClearAir AI
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/Prod/air-quality/"
+  ClearAirFunction:
+    Description: ClearAir AI Lambda Function ARN
+    Value: !GetAtt ClearAirFunction.Arn
